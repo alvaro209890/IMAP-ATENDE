@@ -4,7 +4,7 @@
  * histórico e configurações.
  */
 import { BrowserRouter, Routes, Route, NavLink, Navigate } from 'react-router-dom';
-import { MessageSquare, Settings, LogOut, BarChart3, Archive } from 'lucide-react';
+import { MessageSquare, Settings, LogOut, BarChart3, Archive, Shield } from 'lucide-react';
 import { useAuth } from './hooks/useAuth';
 import Login from './pages/Login';
 import Conversas from './pages/Conversas';
@@ -12,6 +12,7 @@ import Chat from './pages/Chat';
 import Dashboard from './pages/Dashboard';
 import Historico from './pages/Historico';
 import Configuracoes from './pages/Configuracoes';
+import LGPD from './pages/LGPD';
 
 function App() {
   const { user, atendente, carregando, login, logout } = useAuth();
@@ -55,6 +56,10 @@ function App() {
               <Archive size={18} />
               Histórico
             </NavLink>
+            <NavLink to="/lgpd" style={({ isActive }) => linkStyle(isActive)}>
+              <Shield size={18} />
+              LGPD
+            </NavLink>
             {atendente.eh_recepcao && (
               <NavLink to="/configuracoes" style={({ isActive }) => linkStyle(isActive)}>
                 <Settings size={18} />
@@ -86,9 +91,10 @@ function App() {
             />
             <Route
               path="/chat/:conversaId"
-              element={<Chat atendenteId={atendente.id} ehRecepcao={atendente.eh_recepcao} />}
+              element={<Chat atendenteId={atendente.id} />}
             />
             <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/lgpd" element={<LGPD />} />
             <Route
               path="/historico"
               element={<Historico setorId={atendente.setor_id} ehRecepcao={atendente.eh_recepcao} />}

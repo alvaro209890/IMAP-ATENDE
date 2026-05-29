@@ -6,20 +6,20 @@
  */
 import { useState, useEffect, useRef, type FormEvent } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Send, Paperclip, RefreshCw, X, FileText } from 'lucide-react';
+import { ArrowLeft, Send, Paperclip, X, FileText, Info } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useMensagens } from '../hooks/useMensagens';
 import { useNotificacao } from '../hooks/useNotificacao';
 import RespostasRapidas from '../components/RespostasRapidas';
 import AudioPlayer from '../components/AudioPlayer';
 import ImagemLightbox from '../components/ImagemLightbox';
+import DetalhesConversa from '../components/DetalhesConversa';
 
 interface ChatProps {
   atendenteId: string;
-  ehRecepcao: boolean;
 }
 
-export default function Chat({ atendenteId, ehRecepcao }: ChatProps) {
+export default function Chat({ atendenteId }: ChatProps) {
   const { conversaId } = useParams<{ conversaId: string }>();
   const navigate = useNavigate();
   const { mensagens, carregando, enviarMensagem, enviarArquivo } = useMensagens(conversaId || null);
@@ -28,8 +28,7 @@ export default function Chat({ atendenteId, ehRecepcao }: ChatProps) {
   const [enviando, setEnviando] = useState(false);
   const [contato, setContato] = useState<any>(null);
   const [conversa, setConversa] = useState<any>(null);
-  const [setores, setSetores] = useState<any[]>([]);
-  const [mostrarRedirecionamento, setMostrarRedirecionamento] = useState(false);
+  const [mostrarDetalhes, setMostrarDetalhes] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const msgCountRef = useRef(0);
@@ -37,7 +36,6 @@ export default function Chat({ atendenteId, ehRecepcao }: ChatProps) {
   useEffect(() => {
     if (!conversaId) return;
     carregarDadosConversa();
-    carregarSetores();
     atribuirConversa();
   }, [conversaId]);
 
@@ -67,11 +65,6 @@ export default function Chat({ atendenteId, ehRecepcao }: ChatProps) {
       setConversa(data);
       setContato(data.contatos);
     }
-  }
-
-  async function carregarSetores() {
-    const { data } = await supabase.from('setores').select('id, nome');
-    setSetores(data || []);
   }
 
   async function atribuirConversa() {
@@ -109,16 +102,6 @@ export default function Chat({ atendenteId, ehRecepcao }: ChatProps) {
     if (fileRef.current) fileRef.current.value = '';
   }
 
-  async function redirecionar(novoSetorId: string) {
-    if (!conversaId) return;
-    await supabase
-      .from('conversas')
-      .update({ setor_id: novoSetorId, atendente_id: null, status: 'aguardando' })
-      .eq('id', conversaId);
-    setMostrarRedirecionamento(false);
-    navigate('/');
-  }
-
   async function encerrarConversa() {
     if (!conversaId) return;
     await supabase.from('conversas').update({ status: 'encerrada' }).eq('id', conversaId);
@@ -129,7 +112,8 @@ export default function Chat({ atendenteId, ehRecepcao }: ChatProps) {
   const ehEncerrada = conversa?.status === 'encerrada';
 
   return (
-    <div style={estilos.container}>
+    <div style={{ display: 'flex', height: '100vh' }}>
+    <div style={{ ...estilos.container, flex: 1 }}>
       {/* Header */}
       <div style={estilos.header}>
         <button onClick={() => navigate('/')} style={estilos.btnVoltar}>
@@ -142,35 +126,21 @@ export default function Chat({ atendenteId, ehRecepcao }: ChatProps) {
             {ehEncerrada && ' — Encerrada'}
           </span>
         </div>
-        {!ehEncerrada && (
-          <div style={estilos.headerAcoes}>
-            {ehRecepcao && (
-              <button
-                onClick={() => setMostrarRedirecionamento(!mostrarRedirecionamento)}
-                style={estilos.btnAcao}
-                title="Redirecionar"
-              >
-                <RefreshCw size={18} />
-              </button>
-            )}
+        <div style={estilos.headerAcoes}>
+          <button
+            onClick={() => setMostrarDetalhes(!mostrarDetalhes)}
+            style={{ ...estilos.btnAcao, background: mostrarDetalhes ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.15)' }}
+            title="Detalhes e redirecionamento"
+          >
+            <Info size={18} />
+          </button>
+          {!ehEncerrada && (
             <button onClick={encerrarConversa} style={{ ...estilos.btnAcao, color: '#fca5a5' }} title="Encerrar">
               <X size={18} />
             </button>
-          </div>
-        )}
-      </div>
-
-      {/* Painel de redirecionamento */}
-      {mostrarRedirecionamento && (
-        <div style={estilos.redirecionar}>
-          <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Redirecionar para:</span>
-          {setores.map((s) => (
-            <button key={s.id} onClick={() => redirecionar(s.id)} style={estilos.btnSetor}>
-              {s.nome}
-            </button>
-          ))}
+          )}
         </div>
-      )}
+      </div>
 
       {/* Mensagens */}
       <div ref={scrollRef} style={estilos.mensagens}>
@@ -266,6 +236,15 @@ export default function Chat({ atendenteId, ehRecepcao }: ChatProps) {
           </button>
         </form>
       )}
+    </div>
+    {/* Painel lateral de detalhes */}
+    {mostrarDetalhes && conversaId && (
+      <DetalhesConversa
+        conversaId={conversaId}
+        onFechar={() => setMostrarDetalhes(false)}
+        onRedirecionado={() => navigate('/')}
+      />
+    )}
     </div>
   );
 }

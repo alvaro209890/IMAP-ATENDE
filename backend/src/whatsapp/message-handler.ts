@@ -1,16 +1,29 @@
+/**
+ * Handler de mensagens recebidas do WhatsApp.
+ * Processa, salva no banco, roteia e responde automaticamente.
+ * Inclui fluxo de consentimento LGPD no primeiro contato.
+ */
 import { WAMessage, jidNormalizedUser } from '@whiskeysockets/baileys';
 import { supabase } from '../db/supabase';
+import { config } from '../config';
 import { gerarMenuInicial } from '../routing/menu';
 import { rotear } from '../routing';
 import { getSocket } from './connection';
 
-/**
- * Extrai o texto de uma mensagem do WhatsApp.
- */
+const AVISO_LGPD =
+  `*Aviso de Privacidade* (Lei 13.709/2018 — LGPD)\n\n` +
+  `Ao continuar esta conversa, você consente com o armazenamento ` +
+  `das mensagens trocadas para fins exclusivos de atendimento pela ` +
+  `{EMPRESA}.\n\n` +
+  `Seus dados serão tratados com sigilo e utilizados apenas para ` +
+  `prestar o serviço solicitado. Você pode a qualquer momento ` +
+  `solicitar acesso, correção ou exclusão dos seus dados entrando ` +
+  `em contato conosco.\n\n` +
+  `Para mais informações, pergunte sobre nossa política de privacidade.`;
+
 function extrairTexto(msg: WAMessage): string | null {
   const m = msg.message;
   if (!m) return null;
-
   return (
     m.conversation ||
     m.extendedTextMessage?.text ||
@@ -21,22 +34,15 @@ function extrairTexto(msg: WAMessage): string | null {
   );
 }
 
-/**
- * Determina o tipo de mídia da mensagem.
- */
 function extrairTipo(msg: WAMessage): 'texto' | 'imagem' | 'documento' | 'audio' {
   const m = msg.message;
   if (!m) return 'texto';
-
   if (m.imageMessage) return 'imagem';
   if (m.documentMessage) return 'documento';
   if (m.audioMessage) return 'audio';
   return 'texto';
 }
 
-/**
- * Envia uma mensagem de texto pelo WhatsApp e registra no banco.
- */
 async function enviarERregistrar(
   jid: string,
   conversaId: string,
@@ -51,7 +57,6 @@ async function enviarERregistrar(
 
   try {
     const sent = await sock.sendMessage(jid, { text: texto });
-
     await supabase.from('mensagens').insert({
       conversa_id: conversaId,
       direcao: 'saida',
@@ -67,7 +72,8 @@ async function enviarERregistrar(
 }
 
 /**
- * Busca ou cria o contato no banco a partir do JID.
+ * Busca ou cria o contato. Se for contato NOVO (primeiro contato),
+ * retorna flag primeiroContato = true para disparar aviso LGPD.
  */
 async function buscarOuCriarContato(jid: string, pushName?: string | null) {
   const numero = jidNormalizedUser(jid);
@@ -85,21 +91,13 @@ async function buscarOuCriarContato(jid: string, pushName?: string | null) {
     if (pushName && pushName !== existente.nome) {
       atualizacao.nome = pushName;
     }
-
-    await supabase
-      .from('contatos')
-      .update(atualizacao)
-      .eq('id', existente.id);
-
-    return { ...existente, ...atualizacao };
+    await supabase.from('contatos').update(atualizacao).eq('id', existente.id);
+    return { contato: { ...existente, ...atualizacao }, primeiroContato: false };
   }
 
   const { data: novo, error } = await supabase
     .from('contatos')
-    .insert({
-      numero_whatsapp: numero,
-      nome: pushName || null,
-    })
+    .insert({ numero_whatsapp: numero, nome: pushName || null })
     .select()
     .single();
 
@@ -108,13 +106,9 @@ async function buscarOuCriarContato(jid: string, pushName?: string | null) {
     throw error;
   }
 
-  return novo;
+  return { contato: novo, primeiroContato: true };
 }
 
-/**
- * Busca conversa aberta/aguardando/atribuida para o contato, ou cria uma nova.
- * Retorna a conversa e um flag indicando se é nova (precisa de menu).
- */
 async function buscarOuCriarConversa(contatoId: string): Promise<{ conversa: any; nova: boolean }> {
   const { data: existente } = await supabase
     .from('conversas')
@@ -127,12 +121,10 @@ async function buscarOuCriarConversa(contatoId: string): Promise<{ conversa: any
 
   if (existente) return { conversa: existente, nova: false };
 
+  // O protocolo é gerado automaticamente pelo trigger no banco
   const { data: nova, error } = await supabase
     .from('conversas')
-    .insert({
-      contato_id: contatoId,
-      status: 'aberta',
-    })
+    .insert({ contato_id: contatoId, status: 'aberta' })
     .select()
     .single();
 
@@ -144,74 +136,81 @@ async function buscarOuCriarConversa(contatoId: string): Promise<{ conversa: any
   return { conversa: nova, nova: true };
 }
 
-/**
- * Salva uma mensagem recebida no banco.
- */
 async function salvarMensagemEntrada(
   conversaId: string,
   msg: WAMessage,
   conteudo: string | null,
   tipo: 'texto' | 'imagem' | 'documento' | 'audio'
 ) {
-  const { error } = await supabase
-    .from('mensagens')
-    .insert({
-      conversa_id: conversaId,
-      direcao: 'entrada',
-      conteudo,
-      tipo,
-      wa_message_id: msg.key.id || null,
-      status_envio: 'recebida',
-    });
-
-  if (error) {
-    console.error('Erro ao salvar mensagem:', error.message);
-  }
+  const { error } = await supabase.from('mensagens').insert({
+    conversa_id: conversaId,
+    direcao: 'entrada',
+    conteudo,
+    tipo,
+    wa_message_id: msg.key.id || null,
+    status_envio: 'recebida',
+  });
+  if (error) console.error('Erro ao salvar mensagem:', error.message);
 }
 
 /**
- * Handler principal — processa cada mensagem recebida do WhatsApp.
+ * Registra consentimento LGPD no banco.
+ */
+async function registrarConsentimento(contatoId: string, textoApresentado: string) {
+  await supabase.from('lgpd_consentimentos').insert({
+    contato_id: contatoId,
+    tipo: 'atendimento',
+    consentido: true,
+    texto_apresentado: textoApresentado,
+  });
+}
+
+/**
+ * Handler principal.
  */
 export async function processarMensagemRecebida(msg: WAMessage) {
   const jid = msg.key.remoteJid;
   if (!jid) return;
 
-  // Ignora grupos, status/broadcast e mensagens próprias
-  if (jid.endsWith('@g.us') || jid === 'status@broadcast' || msg.key.fromMe) {
-    return;
-  }
+  if (jid.endsWith('@g.us') || jid === 'status@broadcast' || msg.key.fromMe) return;
 
   const conteudo = extrairTexto(msg);
   const tipo = extrairTipo(msg);
 
-  // Ignora mensagens completamente vazias (notificações do sistema)
   if (!conteudo && tipo === 'texto') return;
 
   try {
-    const contato = await buscarOuCriarContato(jid, msg.pushName);
+    const { contato, primeiroContato } = await buscarOuCriarContato(jid, msg.pushName);
     const { conversa, nova } = await buscarOuCriarConversa(contato.id);
 
-    // Salva a mensagem de entrada
     await salvarMensagemEntrada(conversa.id, msg, conteudo, tipo);
 
+    const protocolo = conversa.protocolo || '---';
     console.log(
       `[MSG] ${contato.nome || jid} → "${(conteudo || '').substring(0, 60)}" ` +
-      `(conversa: ${conversa.id.substring(0, 8)}..., nova: ${nova})`
+      `(protocolo: ${protocolo}, nova: ${nova})`
     );
 
-    // --- FLUXO DE AUTO-ATENDIMENTO ---
+    // --- FLUXO LGPD: aviso no primeiro contato ---
+    if (primeiroContato) {
+      const avisoLGPD = AVISO_LGPD.replace('{EMPRESA}', config.nomeEmpresa);
+      await enviarERregistrar(jid, conversa.id, avisoLGPD);
+      await registrarConsentimento(contato.id, avisoLGPD);
+      console.log(`[LGPD] Aviso de privacidade enviado para ${contato.nome || jid}`);
+    }
 
-    // Se é conversa nova, envia o menu de boas-vindas
+    // --- MENU DE BOAS-VINDAS ---
     if (nova) {
       const menu = gerarMenuInicial();
-      await enviarERregistrar(jid, conversa.id, menu);
-      console.log(`[MENU] Menu enviado para ${contato.nome || jid}`);
+      // Inclui o protocolo na mensagem
+      const menuComProtocolo = menu + `\n\n📋 *Protocolo:* ${protocolo}`;
+      await enviarERregistrar(jid, conversa.id, menuComProtocolo);
+      console.log(`[MENU] Menu enviado para ${contato.nome || jid} (protocolo: ${protocolo})`);
       return;
     }
 
     // Se a conversa já está atribuída a um atendente, não interfere
     if (conversa.status === 'atribuida' && conversa.atendente_id) {
-      console.log(`[ROTA] Conversa já atribuída, mensagem salva sem roteamento`);
       return;
     }
 
@@ -219,7 +218,6 @@ export async function processarMensagemRecebida(msg: WAMessage) {
     if (!conversa.setor_id) {
       const resultado = await rotear(conteudo);
 
-      // Atualiza a conversa com o setor definido
       await supabase
         .from('conversas')
         .update({
@@ -230,24 +228,15 @@ export async function processarMensagemRecebida(msg: WAMessage) {
         .eq('id', conversa.id);
 
       console.log(
-        `[ROTA] ${contato.nome || jid} → ${resultado.setorNome} ` +
-        `(via ${resultado.origem})`
+        `[ROTA] ${contato.nome || jid} → ${resultado.setorNome} (via ${resultado.origem})`
       );
 
-      // Envia resposta automática ao cliente
       if (resultado.respostaAutomatica) {
-        await enviarERregistrar(jid, conversa.id, resultado.respostaAutomatica);
+        const resposta = resultado.respostaAutomatica + `\n\n📋 *Protocolo:* ${protocolo}`;
+        await enviarERregistrar(jid, conversa.id, resposta);
       }
-
       return;
     }
-
-    // Conversa já tem setor mas não tem atendente — mensagem fica no banco
-    // e aparece no CRM para o setor correto pegar
-    console.log(
-      `[MSG] Mensagem salva na conversa do setor ` +
-      `(aguardando atendente)`
-    );
   } catch (err) {
     console.error('Erro ao processar mensagem:', err);
   }
